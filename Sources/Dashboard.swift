@@ -7,22 +7,47 @@ private extension NSColor {
                   blue: CGFloat(rgb & 255) / 255, alpha: alpha)
     }
 }
-private enum Ink {
-    static let white = NSColor(rgb: 0xf6f8fc)
-    static let secondary = NSColor(rgb: 0xb0bbc9)
-    static let hairline = NSColor(white: 1, alpha: 0.11)
-    static let cpu = NSColor(rgb: 0x7cbaff)
-    static let ram = NSColor(rgb: 0xb6a1ff)
-    static let down = NSColor(rgb: 0x59e1bf)
-    static let up = NSColor(rgb: 0x83cfff)
-    static let disk = NSColor(rgb: 0xffba75)
+private struct Ink {
+    let white, secondary, hairline, cpu, ram, down, up, disk: NSColor
+
+    static let classic = Ink(
+        white: NSColor(rgb: 0xf6f8fc), secondary: NSColor(rgb: 0xb0bbc9),
+        hairline: NSColor(white: 1, alpha: 0.11), cpu: NSColor(rgb: 0x7cbaff),
+        ram: NSColor(rgb: 0xb6a1ff), down: NSColor(rgb: 0x59e1bf),
+        up: NSColor(rgb: 0x83cfff), disk: NSColor(rgb: 0xffba75))
+    static let pearl = NSColor(white: 1, alpha: 0.89)
+    static let glass = Ink(
+        white: NSColor(white: 1, alpha: 0.97), secondary: NSColor(white: 1, alpha: 0.84),
+        hairline: NSColor(white: 1, alpha: 0.34), cpu: pearl, ram: pearl,
+        down: pearl, up: pearl, disk: pearl)
 }
 
 private enum Alignment { case leading, trailing }
 
 final class Dashboard: NSView {
-    static let full = NSSize(width: 318, height: 388)
-    static let small = NSSize(width: 286, height: 210)
+    static func size(compact: Bool, hasBattery: Bool) -> NSSize {
+        if compact { return NSSize(width: 286, height: hasBattery ? 251 : 210) }
+        return NSSize(width: 318, height: hasBattery ? 453 : 388)
+    }
+    var battery: BatteryReading? {
+        didSet {
+            guard battery != oldValue else { return }
+            backdrop = nil
+            if (oldValue == nil) != (battery == nil) { updateTips() }
+            needsDisplay = true
+        }
+    }
+    var style: PanelStyle = .classic {
+        didSet {
+            guard style != oldValue else { return }
+            backdrop = nil
+            symbols.removeAll()
+            configureButtons()
+            needsDisplay = true
+        }
+    }
+    private var glass: Bool { style != .classic }
+    private var ink: Ink { glass ? .glass : .classic }
     var compact = false { didSet { backdrop = nil; needsDisplay = true; layoutButtons(); updateTips() } }
     var data = Reading() {
         didSet {
@@ -96,12 +121,12 @@ final class Dashboard: NSView {
     private func configureButtons() {
         let conf = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         pin.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: nil)?.withSymbolConfiguration(conf)
-        pin.contentTintColor = pinned ? Ink.down : Ink.secondary
+        pin.contentTintColor = pinned ? ink.down : ink.secondary
         pin.toolTip = pinned ? "取消置顶，放回桌面" : "置顶，在其他窗口上方显示"
         pin.setAccessibilityLabel(pin.toolTip)
         options.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .bold))
-        options.contentTintColor = Ink.secondary
+        options.contentTintColor = ink.secondary
         options.toolTip = "显示选项"
         options.setAccessibilityLabel(options.toolTip)
     }
@@ -118,12 +143,17 @@ final class Dashboard: NSView {
         add(44, compact ? 41 : 70, "CPU 总使用率 · \(chip)\n曲线显示最近 40 次采样，纵轴按负载调整")
         add(compact ? 85 : 114, compact ? 41 : 70, "已用内存 / 物理内存 · 已扣除文件缓存和可清除内存")
         add(compact ? 126 : 184, compact ? 41 : 96, "↓ 下载速度     ↑ 上传速度\n统计物理网卡，不重复计入 VPN 与本机回环流量")
-        add(compact ? 167 : 280, compact ? 43 : 108, "disk")
+        add(compact ? 167 : 280, compact ? 41 : 106, "disk")
+        if battery != nil { add(compact ? 208 : 386, compact ? 43 : 67, "battery") }
     }
 
     @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag,
                     point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
         let hint = tips[tag] ?? ""
+        if hint == "battery", let battery {
+            let cycles = battery.cycles.map { " · 循环 \($0) 次" } ?? ""
+            return "电量 \(battery.percent)% · \(battery.status)\n\(battery.detail)\(cycles)"
+        }
         guard hint == "disk" else { return hint }
         let total = data.space.map { "系统盘总容量 " + Format.gb($0.total) } ?? "系统盘容量暂不可用"
         let stamp = DateFormatter.localizedString(from: data.diskUpdated, dateStyle: .none, timeStyle: .medium)
@@ -136,6 +166,7 @@ final class Dashboard: NSView {
             return "下载 \(down.0) \(down.1)，上传 \(up.0) \(up.1)"
         } ?? data.link.rawValue
         let label = "CPU \(Format.percent(data.processor))%，内存 \(Format.ram(data.memory))，网络 \(net)，硬盘已用 \(Format.percent(data.diskFraction))%"
+        if let battery { return label + "，电池 \(battery.percent)%，\(battery.status)，\(battery.detail)" }
         return label
     }
 
@@ -151,11 +182,12 @@ final class Dashboard: NSView {
     // All text uses the system typefaces. Tabular digits hold their positions between samples.
     @discardableResult
     private func text(_ s: String, x: CGFloat, y: CGFloat, size: CGFloat = 13,
-                      weight: NSFont.Weight = .regular, color: NSColor = Ink.white,
+                      weight: NSFont.Weight = .regular, color: NSColor? = nil,
                       digits: Bool = false, align: Alignment = .leading, maxWidth: CGFloat = 500) -> CGFloat {
-        var font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight) :
-                           NSFont.systemFont(ofSize: size, weight: weight)
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let fontWeight: NSFont.Weight = glass && weight == .regular ? .medium : weight
+        var font = digits ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: fontWeight) :
+                           NSFont.systemFont(ofSize: size, weight: fontWeight)
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color ?? ink.white]
         var measure = (s as NSString).size(withAttributes: attributes)
         if measure.width > maxWidth {
             font = NSFontManager.shared.convert(font, toSize: size * maxWidth / measure.width)
@@ -169,7 +201,7 @@ final class Dashboard: NSView {
     }
 
     private func icon(_ name: String, x: CGFloat, y: CGFloat, color: NSColor, size: CGFloat = 16) {
-        let key = name + "\(size)"
+        let key = name + "\(size)" + (name.hasPrefix("battery") && battery?.low == true ? "-low" : "")
         if symbols[key] == nil {
             let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
                 .applying(.init(paletteColors: [color]))
@@ -190,8 +222,8 @@ final class Dashboard: NSView {
                      xRadius: radius, yRadius: radius).fill()
     }
     private func separator(_ y: CGFloat) {
-        Ink.hairline.setFill()
-        NSRect(x: 19, y: y, width: right - 19, height: 0.5).fill()
+        ink.hairline.setFill()
+        NSRect(x: 19, y: y, width: right - 19, height: glass ? 1 : 0.5).fill()
     }
 
     private func section(_ label: String, symbol: String, y: CGFloat, color: NSColor) {
@@ -201,9 +233,9 @@ final class Dashboard: NSView {
 
     private func percent(_ fraction: Double?, at y: CGFloat, size: CGFloat) {
         let symbolWidth = text("%", x: right, y: y + size * 0.10, size: size * 0.63,
-                               weight: .medium, color: Ink.secondary, align: .trailing)
+                               weight: .medium, color: ink.secondary, align: .trailing)
         text(Format.percent(fraction), x: right - symbolWidth - 2, y: y, size: size,
-             weight: .semibold, digits: true, align: .trailing)
+             weight: glass && size > 20 ? .medium : .semibold, digits: true, align: .trailing)
     }
 
     private func spark(_ values: [Double], rect: NSRect, color: NSColor, minPeak: Double) {
@@ -258,81 +290,81 @@ final class Dashboard: NSView {
     private func speed(_ value: Double?, x: CGFloat, y: CGFloat, size: CGFloat = 18) {
         let (number, unit) = Format.speed(value)
         let w = text(number, x: x + 18, y: y, size: size, weight: .semibold, digits: true)
-        text(unit, x: x + 22 + w, y: y + 1.5, size: size < 16 ? 10 : 11.5, weight: .medium, color: Ink.secondary)
+        text(unit, x: x + 22 + w, y: y + 1.5, size: size < 16 ? 10 : 11.5, weight: .medium, color: ink.secondary)
     }
 
     private func drawFullBackground() {
         let s = data
-        section("CPU", symbol: "cpu", y: 67, color: Ink.cpu)
-        text(chip, x: 19, y: 92, size: 12, color: Ink.secondary, maxWidth: 103)
+        section("CPU", symbol: "cpu", y: 67, color: ink.cpu)
+        text(chip, x: 19, y: 92, size: 12, color: ink.secondary, maxWidth: 103)
         separator(114)
 
-        section("内存", symbol: "memorychip", y: 137, color: Ink.ram)
+        section("内存", symbol: "memorychip", y: 137, color: ink.ram)
         separator(184)
 
-        section("网络", symbol: "network", y: 206, color: Ink.down)
+        section("网络", symbol: "network", y: 206, color: ink.down)
         let w = text(s.link.rawValue, x: right, y: 206, size: 12, weight: .medium,
-                     color: Ink.secondary, align: .trailing)
-        if s.link == .wifi { icon("wifi", x: right - w - 13, y: 206, color: Ink.secondary, size: 12) }
-        icon("arrow.down", x: 25, y: 233, color: Ink.down, size: 14.76)
-        icon("arrow.up", x: middle + 20, y: 233, color: Ink.up, size: 14.76)
+                     color: ink.secondary, align: .trailing)
+        if s.link == .wifi { icon("wifi", x: right - w - 13, y: 206, color: ink.secondary, size: 12) }
+        icon("arrow.down", x: 25, y: 233, color: ink.down, size: 14.76)
+        icon("arrow.up", x: middle + 20, y: 233, color: ink.up, size: 14.76)
         separator(280)
 
-        section("硬盘", symbol: "internaldrive", y: 303, color: Ink.disk)
+        section("硬盘", symbol: "internaldrive", y: 303, color: ink.disk)
         percent(s.diskFraction, at: 303, size: 17)
-        pill(19, 322, right - 19, 5, NSColor(white: 1, alpha: 0.13))
+        pill(19, 322, right - 19, 5, NSColor(white: 1, alpha: glass ? 0.19 : 0.13))
         if let f = s.diskFraction, let space = s.space {
-            pill(19, 322, (right - 19) * f, 5, Ink.disk)
-            text("已用 " + Format.gb(space.total - space.available), x: 19, y: 343, size: 12, color: Ink.secondary, digits: true)
-            text("可用 " + Format.gb(space.available), x: right, y: 343, size: 12, color: Ink.secondary, digits: true, align: .trailing)
+            pill(19, 322, (right - 19) * f, 5, ink.disk)
+            text("已用 " + Format.gb(space.total - space.available), x: 19, y: 343, size: 12, color: ink.secondary, digits: true)
+            text("可用 " + Format.gb(space.available), x: right, y: 343, size: 12, color: ink.secondary, digits: true, align: .trailing)
         } else {
-            text("容量暂不可用", x: 19, y: 343, size: 12, color: Ink.secondary)
+            text("容量暂不可用", x: 19, y: 343, size: 12, color: ink.secondary)
         }
         if let io = s.diskRate {
             let read = Format.speed(io.incoming), write = Format.speed(io.outgoing)
-            text("近 1 分钟", x: 19, y: 365, size: 11, color: Ink.secondary)
+            text("近 1 分钟", x: 19, y: 365, size: 11, color: ink.secondary)
             text("读  \(read.0) \(read.1)", x: 95, y: 365, size: 11.5, weight: .medium, digits: true)
             text("写  \(write.0) \(write.1)", x: right, y: 365, size: 11.5, weight: .medium, digits: true, align: .trailing)
         } else {
             text(s.diskPending ? "每分钟更新 · 正在统计读写速度" : "每分钟更新 · 读写速度暂不可用",
-                 x: 19, y: 365, size: 11, color: Ink.secondary)
+                 x: 19, y: 365, size: 11, color: ink.secondary)
         }
     }
 
     private func drawFullValues() {
         let s = data
-        spark(s.cpuHistory, rect: NSRect(x: 129, y: 63, width: 82, height: 31), color: Ink.cpu, minPeak: 0.30)
+        spark(s.cpuHistory, rect: NSRect(x: 129, y: 63, width: 82, height: 31), color: ink.cpu, minPeak: 0.30)
         percent(s.processor, at: 79, size: 23)
-        text(Format.ram(s.memory), x: 19, y: 162, size: 12, color: Ink.secondary, digits: true)
-        meter(fraction: s.memoryFraction, x: 129, y: 149, width: 85, color: Ink.ram)
+        text(Format.ram(s.memory), x: 19, y: 162, size: 12, color: ink.secondary, digits: true)
+        meter(fraction: s.memoryFraction, x: 129, y: 149, width: 85, color: ink.ram)
         percent(s.memoryFraction, at: 149, size: 23)
         speed(s.network?.incoming, x: 19, y: 233)
         speed(s.network?.outgoing, x: middle + 14, y: 233)
-        spark(s.downloadHistory, rect: NSRect(x: 20, y: 250, width: 122, height: 15), color: Ink.down, minPeak: 1500)
-        spark(s.uploadHistory, rect: NSRect(x: middle + 15, y: 250, width: 122, height: 15), color: Ink.up, minPeak: 1500)
+        spark(s.downloadHistory, rect: NSRect(x: 20, y: 250, width: 122, height: 15), color: ink.down, minPeak: 1500)
+        spark(s.uploadHistory, rect: NSRect(x: middle + 15, y: 250, width: 122, height: 15), color: ink.up, minPeak: 1500)
     }
 
 
     private func drawCompactBackground() {
-        section("CPU", symbol: "cpu", y: 65, color: Ink.cpu)
-        section("内存", symbol: "memorychip", y: 106, color: Ink.ram)
-        section("网络", symbol: "network", y: 147, color: Ink.down)
+        section("CPU", symbol: "cpu", y: 65, color: ink.cpu)
+        section("内存", symbol: "memorychip", y: 106, color: ink.ram)
+        section("网络", symbol: "network", y: 147, color: ink.down)
         if data.link == .offline {
-            text(data.link.rawValue, x: right, y: 147, color: Ink.secondary, align: .trailing)
+            text(data.link.rawValue, x: right, y: 147, color: ink.secondary, align: .trailing)
         } else {
-            icon("arrow.down", x: 91, y: 147, color: Ink.down, size: 10.66)
-            icon("arrow.up", x: 187, y: 147, color: Ink.up, size: 10.66)
+            icon("arrow.down", x: 91, y: 147, color: ink.down, size: 10.66)
+            icon("arrow.up", x: 187, y: 147, color: ink.up, size: 10.66)
         }
-        section("硬盘", symbol: "internaldrive", y: 187, color: Ink.disk)
+        section("硬盘", symbol: "internaldrive", y: 187, color: ink.disk)
         if let space = data.space {
-            text("余 " + Format.gb(space.available), x: 96, y: 187, size: 12, color: Ink.secondary, digits: true)
+            text("余 " + Format.gb(space.available), x: 96, y: 187, size: 12, color: ink.secondary, digits: true)
         }
         percent(data.diskFraction, at: 187, size: 17)
     }
     private func drawCompactValues() {
-        spark(data.cpuHistory, rect: NSRect(x: 96, y: 54, width: 91, height: 20), color: Ink.cpu, minPeak: 0.30)
+        spark(data.cpuHistory, rect: NSRect(x: 96, y: 54, width: 91, height: 20), color: ink.cpu, minPeak: 0.30)
         percent(data.processor, at: 65, size: 17)
-        meter(fraction: data.memoryFraction, x: 96, y: 106, width: 93, color: Ink.ram)
+        meter(fraction: data.memoryFraction, x: 96, y: 106, width: 93, color: ink.ram)
         percent(data.memoryFraction, at: 106, size: 17)
         if data.link != .offline {
             speed(data.network?.incoming, x: 85, y: 147, size: 13)
@@ -340,21 +372,54 @@ final class Dashboard: NSView {
         }
     }
 
+    private func drawBattery(_ battery: BatteryReading) {
+        let color: NSColor = battery.low ? NSColor(rgb: 0xffb66a) : ink.down
+        let y: CGFloat = compact ? 228 : 407
+        if !compact { separator(385) }
+        section("电池", symbol: battery.symbol, y: y, color: color)
+        text(battery.status, x: compact ? 96 : 89, y: y, size: 12, weight: .medium,
+             color: battery.low ? color : ink.secondary)
+        let x: CGFloat = compact ? 153 : 159
+        let width: CGFloat = compact ? 44 : 61
+        pill(x, y - 2.5, width, 5, NSColor(white: 1, alpha: 0.19))
+        pill(x, y - 2.5, width * CGFloat(battery.percent) / 100, 5, color)
+        let symbolWidth = text("%", x: right, y: y + 1.5, size: 11, weight: .medium,
+                               color: ink.secondary, align: .trailing)
+        text(String(battery.percent), x: right - symbolWidth - 2, y: y,
+             size: 17, weight: .semibold, digits: true, align: .trailing)
+        guard !compact else { return }
+        text(battery.detail, x: 19, y: 432, size: 12, color: ink.secondary, digits: true, maxWidth: 185)
+        if let cycles = battery.cycles {
+            text("循环 \(cycles) 次", x: right, y: 432, size: 12, color: ink.secondary, digits: true, align: .trailing)
+        }
+    }
+
     private func drawBackground() {
-        let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 21, yRadius: 21)
+        let radius = PanelSurface.cornerRadius
+        let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
         NSGraphicsContext.saveGraphicsState()
         box.addClip()
-        NSGradient(starting: NSColor(rgb: 0x222e3d, alpha: 0.975), ending: NSColor(rgb: 0x111620, alpha: 0.975))?
-            .draw(from: NSPoint(x: 0, y: 0), to: NSPoint(x: bounds.maxX, y: bounds.maxY), options: [])
+        switch style {
+        case .classic:
+            NSGradient(starting: NSColor(rgb: 0x222e3d), ending: NSColor(rgb: 0x111620))?
+                .draw(from: NSPoint(x: 0, y: 0), to: NSPoint(x: bounds.maxX, y: bounds.maxY), options: [])
+        case .frosted, .clear:
+            // Leave the wallpaper visible. Only the background gets the subtle warm wash.
+            let top = NSColor(rgb: 0x674d62, alpha: style == .clear ? 0.16 : 0.12)
+            let bottom = NSColor(rgb: 0x965a27, alpha: style == .clear ? 0.15 : 0.13)
+            NSGradient(starting: top, ending: bottom)?
+                .draw(from: NSPoint(x: bounds.maxX, y: 0), to: NSPoint(x: 0, y: bounds.maxY), options: [])
+        }
         NSGraphicsContext.restoreGraphicsState()
-        NSColor(white: 1, alpha: 0.19).setStroke()
-        box.lineWidth = 0.8
+        NSColor(white: 1, alpha: glass ? 0.27 : 0.19).setStroke()
+        box.lineWidth = glass ? 0.65 : 0.8
         box.stroke()
-        pill(17, 15, 14, 14, Ink.down.withAlphaComponent(0.14))
-        pill(20.5, 18.5, 7, 7, Ink.down)
+        pill(17, 15, 14, 14, ink.down.withAlphaComponent(0.14))
+        pill(20.5, 18.5, 7, 7, ink.down)
         text("桌面监控", x: 38, y: 22, size: 14, weight: .semibold)
         separator(44)
         compact ? drawCompactBackground() : drawFullBackground()
+        if let battery { drawBattery(battery) }
     }
 
     // Rasterize static art once per layout, display change or slow disk sample.

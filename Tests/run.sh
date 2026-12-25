@@ -7,5 +7,5 @@ clang -O2 -Wall -Wextra Tests/sensors.c build/Readings.o -framework IOKit -frame
     -framework SystemConfiguration -o build/sensors
 build/sensors
 swiftc -swift-version 5 -import-objc-header Sources/Readings.h -framework IOKit -framework SystemConfiguration \
-    Sources/Sampler.swift Tests/ModelTests.swift build/Readings.o -o build/modeltests
+    Sources/Sampler.swift Sources/Battery.swift Tests/ModelTests.swift build/Readings.o -o build/modeltests
 build/modeltests

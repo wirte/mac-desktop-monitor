@@ -1,8 +1,56 @@
 import Foundation
+import IOKit.ps
 
 @main
 struct ModelTests {
+    private static func powerTests() {
+        var source: [String: Any] = [
+            kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSIsPresentKey: true,
+            kIOPSCurrentCapacityKey: 800, kIOPSMaxCapacityKey: 4000,
+            kIOPSPowerSourceStateKey: kIOPSBatteryPowerValue, kIOPSTimeToEmptyKey: 95
+        ]
+        let low = BatteryReading(source: source, cycles: 287)
+        precondition(low?.low == true && low?.percent == 20 && low?.cycles == 287)
+        precondition(low?.detail == "预计还可用 1 小时 35 分钟")
+        source[kIOPSTimeToEmptyKey] = -1
+        let estimated = BatteryReading(source: source, cycles: nil, estimatedSeconds: 604)
+        precondition(estimated?.minutes == 11 && estimated?.cycles == nil)
+        precondition(BatteryReading(source: source, cycles: nil, estimatedSeconds: -2)?.minutes == nil)
+        source[kIOPSPowerSourceStateKey] = kIOPSACPowerValue
+        source[kIOPSIsChargingKey] = true
+        source[kIOPSTimeToFullChargeKey] = 47
+        let charging = BatteryReading(source: source, cycles: 287)
+        precondition(charging?.state == .charging && charging?.low == false)
+        precondition(charging?.detail == "约 47 分钟后充满")
+        source[kIOPSIsChargingKey] = false
+        source[kIOPSCurrentCapacityKey] = 3200
+        let held = BatteryReading(source: source, cycles: 287)
+        precondition(held?.state == .plugged && held?.minutes == nil)
+        source[kIOPSCurrentCapacityKey] = 4000
+        source[kIOPSIsFinishingChargeKey] = true
+        source[kIOPSTimeToFullChargeKey] = 0
+        let finishing = BatteryReading(source: source, cycles: 287)
+        precondition(finishing?.state == .finishing && finishing?.percent == 100 && finishing?.minutes == nil)
+        source[kIOPSIsChargedKey] = true
+        precondition(BatteryReading(source: source, cycles: 287)?.state == .full)
+        source[kIOPSIsPresentKey] = false
+        precondition(BatteryReading(source: source, cycles: nil) == nil)
+        source[kIOPSIsPresentKey] = true
+        source[kIOPSTypeKey] = kIOPSUPSType
+        precondition(BatteryReading(source: source, cycles: nil) == nil)
+        let power = BatteryMonitor()
+        var samples = 0
+        power.start { _ in samples += 1 }
+        power.start { _ in samples += 1 }
+        power.stop()
+        power.start { _ in samples += 1 }
+        power.stop()
+        precondition(samples == 2)
+        print("PASS battery power, time, low, charging, held, finishing, full, no battery, UPS, notifications")
+    }
+
     static func main() {
+        powerTests()
         let a = ProcessorTicks(user: 10, system: 2, nice: 0, idle: 20)
         let b = ProcessorTicks(user: 12, system: 3, nice: 1, idle: 26)
         precondition(Sampler.cpuUsage(b, a) == 0.4)

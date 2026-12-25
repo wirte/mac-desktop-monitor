@@ -11,8 +11,10 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     private var panel: MonitorPanel!
     private var dashboard: Dashboard!
+    private var surface: PanelSurface!
     private var tray: NSStatusItem!
     private let monitor = Monitor()
+    private let power = BatteryMonitor()
     private var preview: DispatchWorkItem?
     private var sleeping = false
     private var showing = true
@@ -31,7 +33,9 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         set { defaults.set(newValue, forKey: "Seconds") }
     }
-    private var size: NSSize { compact ? Dashboard.small : Dashboard.full }
+    private var size: NSSize {
+        Dashboard.size(compact: compact, hasBattery: dashboard?.battery != nil)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let rect = NSRect(origin: .zero, size: size)
@@ -48,7 +52,9 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         dashboard = Dashboard(frame: rect)
-        panel.contentView = dashboard
+        let style = PanelStyle(rawValue: defaults.integer(forKey: "PanelStyle")) ?? .frosted
+        surface = PanelSurface(dashboard: dashboard, style: style)
+        panel.contentView = surface
         dashboard.compact = compact
         dashboard.pinned = pinned
         dashboard.pinAction = { [weak self] in self?.togglePin() }
@@ -85,19 +91,31 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        monitor.stop()
+        stopMonitoring()
         preview?.cancel()
         if panel != nil { savePosition() }
     }
 
+    private func stopMonitoring() {
+        power.stop()
+        monitor.stop()
+    }
+
     private func refresh() {
-        guard showing, !sleeping else { monitor.stop(); return }
+        guard showing, !sleeping else { stopMonitoring(); return }
+        power.start { [weak self] battery in
+            guard let self, self.dashboard.battery != battery else { return }
+            let visibilityChanged = (self.dashboard.battery == nil) != (battery == nil)
+            let point = NSPoint(x: self.panel.frame.minX, y: self.panel.frame.maxY)
+            self.dashboard.battery = battery
+            if visibilityChanged { self.place(topLeft: point) }
+        }
         monitor.start(interval: seconds) { [weak self] reading in
             guard let self, self.showing, !self.sleeping else { return }
             self.dashboard.data = reading
         }
     }
-    @objc private func sleep() { sleeping = true; monitor.stop() }
+    @objc private func sleep() { sleeping = true; stopMonitoring() }
     @objc private func wake() {
         guard sleeping else { return }
         sleeping = false
@@ -175,7 +193,7 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func togglePanel() {
         if showing {
             showing = false
-            monitor.stop()
+            stopMonitoring()
             preview?.cancel()
             panel.orderOut(nil)
         } else {
@@ -189,6 +207,11 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         place(topLeft: initialPosition())
         savePosition()
         reveal()
+    }
+    @objc private func setStyle(_ sender: NSMenuItem) {
+        guard let choice = PanelStyle(rawValue: sender.tag) else { return }
+        surface.style = choice
+        defaults.set(choice.rawValue, forKey: "PanelStyle")
     }
     @objc private func setInterval(_ sender: NSMenuItem) {
         guard seconds != sender.tag else { return }
@@ -245,6 +268,19 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(showing ? "隐藏面板并暂停" : "显示监控面板", #selector(togglePanel))
         add("保持置顶", #selector(togglePin), check: pinned)
         add("精简模式", #selector(toggleCompact), check: compact)
+        let styles = NSMenu()
+        for style in PanelStyle.allCases {
+            add(style.title, #selector(setStyle(_:)), check: surface.style == style,
+                to: styles, tag: style.rawValue)
+        }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
+            NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+            styles.addItem(.separator())
+            styles.addItem(withTitle: "系统辅助功能已关闭透明效果", action: nil, keyEquivalent: "")
+        }
+        let styleItem = NSMenuItem(title: "面板外观", action: nil, keyEquivalent: "")
+        styleItem.submenu = styles
+        menu.addItem(styleItem)
         add("移回左上角", #selector(resetPosition))
         menu.addItem(.separator())
         let rates = NSMenu()
