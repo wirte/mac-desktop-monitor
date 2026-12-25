@@ -57,6 +57,7 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.contentView = surface
         dashboard.compact = compact
         dashboard.pinned = pinned
+        dashboard.motionEnabled = !defaults.bool(forKey: "DisableMotion")
         dashboard.pinAction = { [weak self] in self?.togglePin() }
         dashboard.menuAction = { [weak self] event in self?.showMenu(event) }
         dashboard.dragFinished = { [weak self] in self?.finishMove() }
@@ -97,12 +98,14 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func stopMonitoring() {
+        dashboard?.paused = true
         power.stop()
         monitor.stop()
     }
 
     private func refresh() {
         guard showing, !sleeping else { stopMonitoring(); return }
+        dashboard.paused = false
         power.start { [weak self] battery in
             guard let self, self.dashboard.battery != battery else { return }
             let visibilityChanged = (self.dashboard.battery == nil) != (battery == nil)
@@ -208,6 +211,10 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
         savePosition()
         reveal()
     }
+    @objc private func toggleMotion() {
+        dashboard.motionEnabled.toggle()
+        defaults.set(!dashboard.motionEnabled, forKey: "DisableMotion")
+    }
     @objc private func setStyle(_ sender: NSMenuItem) {
         guard let choice = PanelStyle(rawValue: sender.tag) else { return }
         surface.style = choice
@@ -278,6 +285,8 @@ final class DesktopMonitor: NSObject, NSApplicationDelegate, NSMenuDelegate {
             styles.addItem(.separator())
             styles.addItem(withTitle: "系统辅助功能已关闭透明效果", action: nil, keyEquivalent: "")
         }
+        styles.addItem(.separator())
+        add("界面动效", #selector(toggleMotion), check: dashboard.motionEnabled, to: styles)
         let styleItem = NSMenuItem(title: "面板外观", action: nil, keyEquivalent: "")
         styleItem.submenu = styles
         menu.addItem(styleItem)

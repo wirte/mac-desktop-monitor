@@ -2,8 +2,54 @@ import AppKit
 
 @main
 struct Render {
+    private static func checkActivity() {
+        let parent = CALayer()
+        parent.isGeometryFlipped = true
+        let accents = ActivityAccents(parent: parent)
+        let fill = CGRect(x: 159, y: 404.5, width: 40, height: 5)
+        func layout(charging: Bool, arrows: Bool = true) {
+            accents.layout(compact: false, scale: 2, showArrows: arrows, down: .cyan, up: .magenta,
+                           batteryFill: fill, charging: charging)
+        }
+        func layer(_ name: String) -> CALayer {
+            parent.sublayers!.first { $0.name == name }!
+        }
+        let down = layer("download") as! CAShapeLayer
+        let up = layer("upload") as! CAShapeLayer
+        let sheen = layer("charging").sublayers!.first!
+        let halo = layer("statusHalo")
+        layout(charging: true)
+        precondition(down.strokeColor != up.strokeColor)
+        // In the flipped dashboard, increasing y points down for both path and motion.
+        func shaftDelta(_ arrow: CAShapeLayer) -> CGFloat {
+            var points = [CGFloat]()
+            arrow.path!.applyWithBlock { points.append($0.pointee.points[0].y) }
+            return points[1] - points[0]
+        }
+        precondition(shaftDelta(down) > 0 && shaftDelta(up) < 0)
+        precondition(sheen.animationKeys() == nil && halo.animationKeys() == nil)
+        accents.setEnabled(true)
+        precondition(sheen.animation(forKey: "activity") != nil && halo.animation(forKey: "activity") != nil)
+        accents.showTraffic(Rates(incoming: 5000, outgoing: 0))
+        precondition(up.animation(forKey: "activity") == nil)
+        accents.showTraffic(Rates(incoming: 0, outgoing: 16000))
+        func displacement(_ arrow: CAShapeLayer) -> Double {
+            let bounce = arrow.animation(forKey: "activity") as! CAKeyframeAnimation
+            return (bounce.values![1] as! NSNumber).doubleValue
+        }
+        precondition(displacement(down) > 0 && displacement(up) < 0)
+        layout(charging: false, arrows: false)
+        precondition(sheen.animation(forKey: "activity") == nil && down.isHidden && up.isHidden)
+        accents.setEnabled(false)
+        layout(charging: true)
+        accents.showTraffic(Rates(incoming: 5000, outgoing: 4000))
+        precondition([halo, down, up, sheen].allSatisfy { $0.animation(forKey: "activity") == nil })
+        print("PASS traffic direction, independent activity, charging sweep and reduced motion")
+    }
+
     static func main() {
         _ = NSApplication.shared
+        checkActivity()
         let sampler = Sampler()
         let start = ProcessInfo.processInfo.systemUptime
         var reading = sampler.sample()

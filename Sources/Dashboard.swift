@@ -8,18 +8,18 @@ private extension NSColor {
     }
 }
 private struct Ink {
-    let white, secondary, hairline, cpu, ram, down, up, disk: NSColor
+    let white, secondary, hairline, cpu, ram, down, up, disk, battery: NSColor
 
     static let classic = Ink(
         white: NSColor(rgb: 0xf6f8fc), secondary: NSColor(rgb: 0xb0bbc9),
         hairline: NSColor(white: 1, alpha: 0.11), cpu: NSColor(rgb: 0x7cbaff),
         ram: NSColor(rgb: 0xb6a1ff), down: NSColor(rgb: 0x59e1bf),
-        up: NSColor(rgb: 0x83cfff), disk: NSColor(rgb: 0xffba75))
-    static let pearl = NSColor(white: 1, alpha: 0.89)
+        up: NSColor(rgb: 0x83cfff), disk: NSColor(rgb: 0xffba75), battery: NSColor(rgb: 0x75e49a))
     static let glass = Ink(
         white: NSColor(white: 1, alpha: 0.97), secondary: NSColor(white: 1, alpha: 0.84),
-        hairline: NSColor(white: 1, alpha: 0.34), cpu: pearl, ram: pearl,
-        down: pearl, up: pearl, disk: pearl)
+        hairline: NSColor(white: 1, alpha: 0.31), cpu: NSColor(rgb: 0x68ceff),
+        ram: NSColor(rgb: 0xe3a8ff), down: NSColor(rgb: 0x5cf4da),
+        up: NSColor(rgb: 0xffa5bc), disk: NSColor(rgb: 0xffcd68), battery: NSColor(rgb: 0x90f593))
 }
 
 private enum Alignment { case leading, trailing }
@@ -48,6 +48,9 @@ final class Dashboard: NSView {
     }
     private var glass: Bool { style != .classic }
     private var ink: Ink { glass ? .glass : .classic }
+    private var accents: ActivityAccents?
+    var motionEnabled = true { didSet { updateMotion() } }
+    var paused = false { didSet { updateMotion() } }
     var compact = false { didSet { backdrop = nil; needsDisplay = true; layoutButtons(); updateTips() } }
     var data = Reading() {
         didSet {
@@ -55,6 +58,7 @@ final class Dashboard: NSView {
                 backdrop = nil
             }
             if window?.occlusionState.contains(.visible) != false { needsDisplay = true }
+            accents?.showTraffic(data.network)
         }
     }
     private var backdrop: CGImage?
@@ -72,8 +76,16 @@ final class Dashboard: NSView {
             NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
                 name: NSWindow.didChangeOcclusionStateNotification, object: window)
         }
+        updateMotion()
+    }
+    @objc private func updateMotion() {
+        let visible = window?.occlusionState.contains(.visible) == true
+        accents?.setEnabled(visible && !paused && motionEnabled &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
+            !ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
     @objc private func occlusionChanged() {
+        updateMotion()
         if window?.occlusionState.contains(.visible) == true { needsDisplay = true }
     }
     var pinned = false { didSet { configureButtons() } }
@@ -95,6 +107,11 @@ final class Dashboard: NSView {
         super.init(frame: frame)
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
+        if let layer { accents = ActivityAccents(parent: layer) }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateMotion),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateMotion),
+            name: .NSProcessInfoPowerStateDidChange, object: nil)
         for (item, selector) in [(pin, #selector(togglePin)), (options, #selector(showMenu))] {
             item.bezelStyle = .regularSquare
             item.isBordered = false
@@ -203,7 +220,7 @@ final class Dashboard: NSView {
     private func icon(_ name: String, x: CGFloat, y: CGFloat, color: NSColor, size: CGFloat = 16) {
         let key = name + "\(size)" + (name.hasPrefix("battery") && battery?.low == true ? "-low" : "")
         if symbols[key] == nil {
-            let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
+            let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: glass ? .semibold : .medium)
                 .applying(.init(paletteColors: [color]))
             symbols[key] = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
         }
@@ -227,7 +244,16 @@ final class Dashboard: NSView {
     }
 
     private func section(_ label: String, symbol: String, y: CGFloat, color: NSColor) {
-        icon(symbol, x: 28, y: y, color: color)
+        NSGraphicsContext.saveGraphicsState()
+        if glass {
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor(white: 0.04, alpha: 0.28)
+            shadow.shadowOffset = NSSize(width: 0, height: -0.5)
+            shadow.shadowBlurRadius = 2.0
+            shadow.set()
+        }
+        icon(symbol, x: 28, y: y, color: color, size: glass ? 17.5 : 16)
+        NSGraphicsContext.restoreGraphicsState()
         text(label, x: 45, y: y, size: 14, weight: .semibold)
     }
 
@@ -236,6 +262,12 @@ final class Dashboard: NSView {
                                weight: .medium, color: ink.secondary, align: .trailing)
         text(Format.percent(fraction), x: right - symbolWidth - 2, y: y, size: size,
              weight: glass && size > 20 ? .medium : .semibold, digits: true, align: .trailing)
+    }
+
+    // Keep labels and readings neutral; echo each glyph in the data marks.
+    private func traceColor(_ accent: NSColor) -> NSColor {
+        guard glass else { return accent }
+        return accent.blended(withFraction: 0.51, of: .white) ?? accent
     }
 
     private func spark(_ values: [Double], rect: NSRect, color: NSColor, minPeak: Double) {
@@ -271,19 +303,22 @@ final class Dashboard: NSView {
             trace.lineWidth = 1.5
             trace.lineCapStyle = .round
             trace.lineJoinStyle = .round
-            color.setStroke()
+            traceColor(color).setStroke()
             trace.stroke()
         }
-        pill(previous.x - 2, previous.y - 2, 4, 4, color)
+        if glass { pill(previous.x - 4, previous.y - 4, 8, 8, color.withAlphaComponent(0.22)) }
+        pill(previous.x - 2.25, previous.y - 2.25, 4.5, 4.5, color)
     }
 
     private func meter(fraction: Double?, x: CGFloat, y: CGFloat, width: CGFloat, color: NSColor) {
         let segments = 22
         let unit = width / CGFloat(segments)
         let lit = Int(((fraction ?? 0) * Double(segments)).rounded())
+        let litColor = traceColor(color)
+        let muted = color.withAlphaComponent(0.21)
         for i in 0..<segments {
             pill(x + CGFloat(i) * unit, y - 10, unit - 1.65, 20,
-                 i < lit ? color : color.withAlphaComponent(0.19))
+                 i < lit ? (i == lit - 1 ? color : litColor) : muted)
         }
     }
 
@@ -305,16 +340,14 @@ final class Dashboard: NSView {
         section("网络", symbol: "network", y: 206, color: ink.down)
         let w = text(s.link.rawValue, x: right, y: 206, size: 12, weight: .medium,
                      color: ink.secondary, align: .trailing)
-        if s.link == .wifi { icon("wifi", x: right - w - 13, y: 206, color: ink.secondary, size: 12) }
-        icon("arrow.down", x: 25, y: 233, color: ink.down, size: 14.76)
-        icon("arrow.up", x: middle + 20, y: 233, color: ink.up, size: 14.76)
+        if s.link == .wifi { icon("wifi", x: right - w - 13, y: 206, color: ink.down, size: 12) }
         separator(280)
 
         section("硬盘", symbol: "internaldrive", y: 303, color: ink.disk)
         percent(s.diskFraction, at: 303, size: 17)
         pill(19, 322, right - 19, 5, NSColor(white: 1, alpha: glass ? 0.19 : 0.13))
         if let f = s.diskFraction, let space = s.space {
-            pill(19, 322, (right - 19) * f, 5, ink.disk)
+            pill(19, 322, (right - 19) * f, 5, traceColor(ink.disk))
             text("已用 " + Format.gb(space.total - space.available), x: 19, y: 343, size: 12, color: ink.secondary, digits: true)
             text("可用 " + Format.gb(space.available), x: right, y: 343, size: 12, color: ink.secondary, digits: true, align: .trailing)
         } else {
@@ -351,9 +384,6 @@ final class Dashboard: NSView {
         section("网络", symbol: "network", y: 147, color: ink.down)
         if data.link == .offline {
             text(data.link.rawValue, x: right, y: 147, color: ink.secondary, align: .trailing)
-        } else {
-            icon("arrow.down", x: 91, y: 147, color: ink.down, size: 10.66)
-            icon("arrow.up", x: 187, y: 147, color: ink.up, size: 10.66)
         }
         section("硬盘", symbol: "internaldrive", y: 187, color: ink.disk)
         if let space = data.space {
@@ -372,17 +402,27 @@ final class Dashboard: NSView {
         }
     }
 
+    private var batteryTrack: CGRect {
+        CGRect(x: compact ? 153 : 159, y: compact ? 225.5 : 404.5,
+               width: compact ? 44 : 61, height: 5)
+    }
+
+    private var batteryFill: CGRect {
+        var fill = batteryTrack
+        fill.size.width *= CGFloat(battery?.percent ?? 0) / 100
+        return fill
+    }
+
     private func drawBattery(_ battery: BatteryReading) {
-        let color: NSColor = battery.low ? NSColor(rgb: 0xffb66a) : ink.down
+        let color: NSColor = battery.low ? NSColor(rgb: 0xffb66a) : ink.battery
         let y: CGFloat = compact ? 228 : 407
         if !compact { separator(385) }
         section("电池", symbol: battery.symbol, y: y, color: color)
         text(battery.status, x: compact ? 96 : 89, y: y, size: 12, weight: .medium,
              color: battery.low ? color : ink.secondary)
-        let x: CGFloat = compact ? 153 : 159
-        let width: CGFloat = compact ? 44 : 61
-        pill(x, y - 2.5, width, 5, NSColor(white: 1, alpha: 0.19))
-        pill(x, y - 2.5, width * CGFloat(battery.percent) / 100, 5, color)
+        let bar = batteryTrack
+        pill(bar.minX, bar.minY, bar.width, bar.height, NSColor(white: 1, alpha: 0.19))
+        pill(bar.minX, bar.minY, batteryFill.width, bar.height, color)
         let symbolWidth = text("%", x: right, y: y + 1.5, size: 11, weight: .medium,
                                color: ink.secondary, align: .trailing)
         text(String(battery.percent), x: right - symbolWidth - 2, y: y,
@@ -414,7 +454,6 @@ final class Dashboard: NSView {
         NSColor(white: 1, alpha: glass ? 0.27 : 0.19).setStroke()
         box.lineWidth = glass ? 0.65 : 0.8
         box.stroke()
-        pill(17, 15, 14, 14, ink.down.withAlphaComponent(0.14))
         pill(20.5, 18.5, 7, 7, ink.down)
         text("桌面监控", x: 38, y: 22, size: 14, weight: .semibold)
         separator(44)
@@ -445,6 +484,9 @@ final class Dashboard: NSView {
 
     override func updateLayer() {
         if backdrop?.width != Int(bounds.width * scale) || backdrop?.height != Int(bounds.height * scale) {
+            accents?.layout(compact: compact, scale: scale, showArrows: !compact || data.link != .offline,
+                            down: ink.down, up: ink.up, batteryFill: batteryFill,
+                            charging: battery?.state == .charging || battery?.state == .finishing)
             backdrop = bitmap(draw: drawBackground)
         }
         let frame = bitmap(base: backdrop) {
