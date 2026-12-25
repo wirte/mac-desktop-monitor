@@ -1,0 +1,11 @@
+build/
+.DS_Store
+/性能实测.csv
+/使用说明.md
+*.app/
+*.dSYM/
+.env
+.env.*
+*.p12
+*.mobileprovision
+*.provisionprofile
